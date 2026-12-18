@@ -18,8 +18,22 @@ const DEFAULTS = {
 
 const d = DEFAULTS[providerName()];
 export const LEAD_MODEL = process.env.COUNCIL_LEAD_MODEL ?? d.lead;
-export const SPECIALIST_MODEL = process.env.COUNCIL_SPECIALIST_MODEL ?? d.specialist;
+
+/**
+ * Specialists draw from a pool, round-robin by specialist index. One model is the
+ * normal case; a comma-separated list spreads the five reviewers across models,
+ * which on Groq's free tier means across separate per-model rate-limit buckets.
+ */
+export const SPECIALIST_MODELS: string[] = (process.env.COUNCIL_SPECIALIST_MODELS ?? process.env.COUNCIL_SPECIALIST_MODEL ?? d.specialist)
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
+export const SPECIALIST_MODEL = SPECIALIST_MODELS.join(" + ");
 export const SOLO_MODEL = process.env.COUNCIL_SOLO_MODEL ?? LEAD_MODEL;
+
+export function specialistModel(index: number): string {
+  return SPECIALIST_MODELS[index % SPECIALIST_MODELS.length];
+}
 
 /**
  * Reasoning effort per role. gpt-oss spends hidden reasoning tokens from the same

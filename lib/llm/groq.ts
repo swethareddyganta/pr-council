@@ -22,11 +22,14 @@ type Message = Groq.Chat.Completions.ChatCompletionMessageParam;
 type Completion = Groq.Chat.Completions.ChatCompletion;
 type CreateParams = ChatCompletionCreateParamsNonStreaming;
 
-const REASONING: Record<Effort, "low" | "medium" | "high"> = { low: "low", medium: "medium", high: "high" };
+/** gpt-oss at "high" reasoning routinely spends the whole completion budget before answering; medium is the ceiling here. */
+const REASONING: Record<Effort, "low" | "medium" | "high"> = { low: "low", medium: "medium", high: "medium" };
 
 /** Per-model view of the account's rate limits, learned from response headers. */
 type Bucket = { limitTokens: number; remainingTokens: number; tokensResetAt: number; remainingRequests: number; requestsResetAt: number };
 const buckets = new Map<string, Bucket>();
+/** Per-model caps on max_completion_tokens, learned from "output tokens per minute" rejections. */
+const outputCaps = new Map<string, number>();
 
 /**
  * Groq backend. The OpenAI-style API means tool loops are explicit here, and
@@ -213,31 +216,36 @@ export class GroqProvider implements LlmProvider {
   }
 
   async text(o: TextOptions): Promise<LlmResult> {
-    const params = {
-      model: o.model,
-      messages: [{ role: "system" as const, content: systemText(o.system) }, { role: "user" as const, content: o.user }],
-      reasoning_effort: REASONING[o.effort],
-      reasoning_format: "hidden" as const,
-      max_completion_tokens: o.maxTokens,
-      stream: true as const,
-    };
-    await this.pace(o.model, estimateTokens(params.messages, o.maxTokens), o.signal);
+    const messages = [{ role: "system" as const, content: systemText(o.system) }, { role: "user" as const, content: o.user }];
+    let maxTokens = o.maxTokens;
     let attempt = 0;
+    let usage = emptyUsage();
     for (;;) {
+      const params = { model: o.model, messages, reasoning_effort: REASONING[o.effort], reasoning_format: "hidden" as const, max_completion_tokens: maxTokens, stream: true as const };
+      await this.pace(o.model, estimateTokens(params.messages, maxTokens), o.signal);
       try {
         const stream = await this.api.chat.completions.create(params, { signal: o.signal });
         let text = "";
-        let usage = emptyUsage();
+        let finish: string | null = null;
         for await (const chunk of stream) {
-          const delta = chunk.choices[0]?.delta?.content;
+          const choice = chunk.choices[0];
+          const delta = choice?.delta?.content;
           if (delta) {
             text += delta;
             o.onText?.(delta);
           }
+          if (choice?.finish_reason) finish = choice.finish_reason;
           const u = (chunk as { x_groq?: { usage?: Completion["usage"] } }).x_groq?.usage;
-          if (u) usage = usageFromRaw(u);
+          if (u) usage = addUsage(usage, usageFromRaw(u));
         }
-        return { text: text.trim(), usage, turns: 1 };
+        text = text.trim();
+        // Hidden reasoning shares the completion budget; an empty or cut-off answer gets one more try with more room.
+        if ((finish === "length" || text.length === 0) && maxTokens < 24_000) {
+          maxTokens = Math.min(24_000, maxTokens * 2);
+          continue;
+        }
+        if (text.length === 0) throw new Error(`${o.label}: the model returned no text`);
+        return { text, usage, turns: 1 };
       } catch (err) {
         if (await this.shouldRetry(err, ++attempt, o.model, o.signal, o.label)) continue;
         throw mapError(err);
@@ -251,8 +259,10 @@ export class GroqProvider implements LlmProvider {
     await this.pace(params.model, estimate, signal);
     let attempt = 0;
     for (;;) {
+      const cap = outputCaps.get(params.model);
+      const sendParams = cap && params.max_completion_tokens && params.max_completion_tokens > cap ? { ...params, max_completion_tokens: cap } : params;
       try {
-        const { data, response } = await this.api.chat.completions.create(params, { signal }).withResponse();
+        const { data, response } = await this.api.chat.completions.create(sendParams, { signal }).withResponse();
         remember(params.model, response.headers);
         return data;
       } catch (err) {
@@ -281,7 +291,17 @@ export class GroqProvider implements LlmProvider {
   private async shouldRetry(err: unknown, attempt: number, model: string, signal: AbortSignal, label: string): Promise<boolean> {
     if (signal.aborted) return false;
     if (err instanceof Groq.RateLimitError) {
-      const message = String((err.error as { error?: { message?: string } } | undefined)?.error?.message ?? err.message);
+      const detail = err.error as { message?: string; error?: { message?: string } } | undefined;
+      const message = String(detail?.message ?? detail?.error?.message ?? err.message);
+      // "output tokens per minute ... Limit N": the plan caps completion size for this model. Learn the cap and retry smaller.
+      const otpm = /output tokens per minute[^]*?Limit (\d+)/i.exec(message);
+      if (otpm) {
+        const cap = Math.max(256, Number(otpm[1]) - 64);
+        const previous = outputCaps.get(model);
+        if (previous !== undefined && previous <= cap) throw new InputTooLargeError(`${label}: ${message}`);
+        outputCaps.set(model, cap);
+        return attempt <= 3;
+      }
       if (/too large/i.test(message)) throw new InputTooLargeError(`${label}: ${message}`);
       if (attempt > 6) return false;
       const retryAfter = Number(err.headers?.get("retry-after"));

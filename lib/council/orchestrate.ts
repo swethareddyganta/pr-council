@@ -5,7 +5,7 @@ import { publicErrorMessage, ReviewInputError } from "@/lib/security/request";
 import { asFatalError, runStructuredAgent } from "./agents";
 import type { CouncilEvent, CouncilSummary, SpecialistOutcome } from "./events";
 import { renderReviewMarkdown } from "./markdown";
-import { addUsage, agentMaxTokens, emptyUsage, estimateCostUsd, LEAD_MODEL, leadEffort, reviewMaxDiffChars, SPECIALIST_MODEL, type Usage } from "./models";
+import { addUsage, agentMaxTokens, emptyUsage, estimateCostUsd, LEAD_MODEL, leadEffort, reviewMaxDiffChars, SPECIALIST_MODEL, SPECIALIST_MODELS, specialistModel, type Usage } from "./models";
 import { buildLeadInstructions, buildSharedContext, buildSpecialistInstructions, SPECIALISTS, type ReviewTarget, type SpecialistSpec } from "./prompts";
 import { LeadReview, SEVERITY_ORDER, SpecialistReport, type Category, type Finding, type VerifiedFinding } from "./schemas";
 import { createRepoTools, type ToolActivity } from "./tools";
@@ -68,7 +68,7 @@ export async function runCouncil(input: CouncilInput, options: CouncilOptions = 
     try {
       const result = await runStructuredAgent({
         label: spec.name,
-        model: SPECIALIST_MODEL,
+        model: specialistModel(index),
         effort: quick ? "low" : "medium",
         system: { shared, role: buildSpecialistInstructions(spec, bundle, index) },
         user: SPECIALIST_USER_PROMPT,
@@ -80,7 +80,7 @@ export async function runCouncil(input: CouncilInput, options: CouncilOptions = 
         signal: AbortSignal.any([signal, timeout]),
         onTurn: ({ turn, note }) => emit({ type: "specialist_turn", id: spec.id, turn, note, at: at() }),
       });
-      const report = normaliseReport(result.output, spec.id);
+      const report = normaliseReport(result.output, spec.id, bundle.files.map((f) => f.path));
       const outcome: SpecialistOutcome = { status: "done", report, usage: result.usage, durationMs: Date.now() - t0, repaired: result.repaired };
       emit({ type: "specialist_done", id: spec.id, report, usage: result.usage, durationMs: outcome.durationMs, repaired: result.repaired, at: at() });
       return outcome;
@@ -152,7 +152,9 @@ export async function runCouncil(input: CouncilInput, options: CouncilOptions = 
 
   // 4. Totals.
   const total = addUsage(specialistUsage, leadUsage);
-  const costUsd = estimateCostUsd(SPECIALIST_MODEL, specialistUsage) + estimateCostUsd(LEAD_MODEL, leadUsage);
+  const costUsd =
+    outcomesList.reduce((sum, o, i) => (o.status === "done" ? sum + estimateCostUsd(specialistModel(i), o.usage) : sum), 0) + estimateCostUsd(LEAD_MODEL, leadUsage);
+  void SPECIALIST_MODELS;
   const base: Omit<CouncilSummary, "markdown"> = {
     target: { title: target.title, source: target.source, url },
     review,
@@ -259,12 +261,22 @@ function buildLeadUserMessage(outcomes: Record<Category, SpecialistOutcome>): st
 }
 
 /** Keeps specialist findings inside their mandate and within sane bounds. */
-function normaliseReport(report: SpecialistReport, category: Category): SpecialistReport {
+function normaliseReport(report: SpecialistReport, category: Category, knownFiles: string[]): SpecialistReport {
+  const resolveFile = (file: string): string => {
+    const trimmed = file.trim();
+    if (knownFiles.includes(trimmed)) return trimmed;
+    const bySuffix = knownFiles.filter((k) => trimmed && (k.endsWith(`/${trimmed}`) || trimmed.endsWith(`/${k}`)));
+    if (bySuffix.length === 1) return bySuffix[0];
+    // A placeholder like "<unknown>" on a one-file change can only mean that file.
+    if (knownFiles.length === 1) return knownFiles[0];
+    return trimmed || "(unspecified)";
+  };
   return {
     ...report,
     findings: report.findings.slice(0, 25).map((f) => ({
       ...f,
       category,
+      file: resolveFile(f.file),
       confidence: clamp01(f.confidence),
       line_start: f.line_start && f.line_start > 0 ? Math.floor(f.line_start) : null,
       line_end: f.line_end && f.line_end > 0 ? Math.floor(f.line_end) : null,

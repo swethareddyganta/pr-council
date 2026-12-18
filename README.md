@@ -91,6 +91,10 @@ npm run eval -- --only auth-session --council-only
 
 Results are written to `evals/results/`; the most recent run is summarised in [`evals/results/latest.json`](evals/results/latest.json).
 
+## Recorded run
+
+`npm run record -- <pr-url | diff-file>` runs the council for real and writes every event to `public/demo/run.json`. When that file is present, the web app offers "Watch a recorded run": the same reducer that drives a live review replays the recording at up to 8x, so the board, the findings and the verdict appear exactly as they did, without a single model call. The public demo ships with one, which is what you see if the free-tier quota for the day is already spent.
+
 ## Run it locally
 
 ```bash
@@ -155,7 +159,7 @@ proxy.ts                    per-request CSP nonce
 - **Why in-memory rate limiting?** It is per instance on serverless, which bounds abuse but is not a billing guarantee. The honest answer for a public deployment is a WAF rule or the bearer token on the MCP route; both are documented.
 - **Why a formatter pass?** Structured outputs shape the final message, but a tool-using agent can occasionally end a turn with prose. Rather than fail, the agent's notes are re-formatted by a second, cheap call that is not allowed to add findings. The UI reports when this happened.
 - **Why two model backends?** The orchestration (briefs, fan-out, verification, budgets) is the product; the model is a dependency. Groq makes the public demo cheap enough to leave running; the Anthropic backend keeps the stronger-model path available with one variable. The eval harness is how the trade gets measured rather than argued.
-- **Why the same model for specialists and lead on Groq?** gpt-oss-120b is the strongest model on the account that supports function calling. On the free tier, pointing specialists at `openai/gpt-oss-20b` splits the work across two per-model token buckets and roughly doubles throughput, at some cost in depth.
+- **Why the same model for specialists and lead on Groq?** gpt-oss-120b is the strongest model on the account that supports function calling, so it is the code default for both roles. The public demo at pr-council.vercel.app runs on Groq's free tier, where every model has its own per-minute token bucket and per-day request quota, so it sets `COUNCIL_SPECIALIST_MODEL=openai/gpt-oss-20b`: the five specialists share one bucket and the lead keeps gpt-oss-120b to itself, which roughly quadruples the reviews the demo can serve per day, at some cost in depth. (`COUNCIL_SPECIALIST_MODELS` accepts a comma-separated pool for round-robin across more buckets; qwen3.8-27b is not a candidate on the free tier because its output is capped at 1,000 tokens per minute.) If the demo reports a rate limit, the day's quota is spent; the recorded run still plays.
 
 ## License
 
