@@ -89,7 +89,9 @@ export type RawFileInput = {
 };
 
 /** Builds the review bundle: filters generated files, annotates, and enforces size caps. */
-export function buildDiffBundle(inputs: RawFileInput[]): DiffBundle {
+export function buildDiffBundle(inputs: RawFileInput[], limits: { totalCharLimit?: number; perFileCharLimit?: number } = {}): DiffBundle {
+  const totalLimit = limits.totalCharLimit ?? TOTAL_CHAR_LIMIT;
+  const perFileLimit = Math.min(limits.perFileCharLimit ?? PER_FILE_CHAR_LIMIT, totalLimit);
   const files: DiffFile[] = [];
   const skipped: { path: string; reason: string }[] = [];
   let totalChars = 0;
@@ -105,16 +107,16 @@ export function buildDiffBundle(inputs: RawFileInput[]): DiffBundle {
       skipped.push({ path: f.path, reason: "no text patch (binary or too large for GitHub to render)" });
       continue;
     }
-    if (totalChars >= TOTAL_CHAR_LIMIT) {
+    if (totalChars >= totalLimit) {
       truncated = true;
       skipped.push({ path: f.path, reason: "review size limit reached" });
       continue;
     }
     let annotated = annotatePatch(f.patch);
-    if (annotated.length > PER_FILE_CHAR_LIMIT) {
-      annotated =
-        annotated.slice(0, PER_FILE_CHAR_LIMIT) +
-        `\n... [patch truncated: ${annotated.length - PER_FILE_CHAR_LIMIT} more characters; use read_file for the rest]`;
+    const room = Math.min(perFileLimit, totalLimit - totalChars);
+    if (annotated.length > room) {
+      truncated = truncated || annotated.length > perFileLimit;
+      annotated = annotated.slice(0, room) + `\n... [patch truncated: ${annotated.length - room} more characters; use read_file for the rest]`;
     }
     totalChars += annotated.length;
     files.push({

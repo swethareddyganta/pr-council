@@ -1,58 +1,48 @@
-/**
- * Model selection and cost accounting.
- *
- * The lead reviewer runs on the most capable model; specialists are sub-agents and
- * default to the current Sonnet. Both are overridable with environment variables so
- * a deployment can trade cost for depth without a code change.
- */
+import { providerName } from "@/lib/llm";
 
-export const LEAD_MODEL = process.env.COUNCIL_LEAD_MODEL ?? "claude-opus-5-5";
-export const SPECIALIST_MODEL = process.env.COUNCIL_SPECIALIST_MODEL ?? "claude-sonnet-5-5";
+export { addUsage, emptyUsage, estimateCostUsd, type Usage } from "@/lib/llm";
+
+/**
+ * Model roles. Defaults depend on the provider in use; every one can be
+ * overridden with an environment variable.
+ *
+ * Groq: gpt-oss-120b for both roles (strongest open model available on the
+ * account). On the free tier each model has its own per-minute token bucket, so
+ * COUNCIL_SPECIALIST_MODEL=openai/gpt-oss-20b spreads a review across two
+ * buckets at some cost in depth.
+ */
+const DEFAULTS = {
+  groq: { lead: "openai/gpt-oss-120b", specialist: "openai/gpt-oss-120b" },
+  anthropic: { lead: "claude-opus-5-5", specialist: "claude-sonnet-5-5" },
+} as const;
+
+const d = DEFAULTS[providerName()];
+export const LEAD_MODEL = process.env.COUNCIL_LEAD_MODEL ?? d.lead;
+export const SPECIALIST_MODEL = process.env.COUNCIL_SPECIALIST_MODEL ?? d.specialist;
 export const SOLO_MODEL = process.env.COUNCIL_SOLO_MODEL ?? LEAD_MODEL;
 
-/** USD per million tokens. Cache writes are 1.25x input; cache reads are 10% of input (5% on Opus 5.5). */
-const PRICES: Record<string, { input: number; output: number; cacheWrite: number; cacheRead: number }> = {
-  "claude-opus-5-5": { input: 4, output: 20, cacheWrite: 5, cacheRead: 0.2 },
-  "claude-sonnet-5-5": { input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.2 },
-  "claude-haiku-5-5": { input: 0.1, output: 0.5, cacheWrite: 0.125, cacheRead: 0.01 },
-  "claude-opus-5": { input: 5, output: 25, cacheWrite: 6.25, cacheRead: 0.5 },
-  "claude-sonnet-5": { input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.2 },
-};
-
-export type Usage = {
-  input_tokens: number;
-  output_tokens: number;
-  cache_creation_input_tokens: number;
-  cache_read_input_tokens: number;
-};
-
-export const emptyUsage = (): Usage => ({
-  input_tokens: 0,
-  output_tokens: 0,
-  cache_creation_input_tokens: 0,
-  cache_read_input_tokens: 0,
-});
-
-type UsageLike = { [K in keyof Usage]?: number | null };
-
-export function addUsage(total: Usage, part: UsageLike | null | undefined): Usage {
-  if (!part) return total;
-  return {
-    input_tokens: total.input_tokens + (part.input_tokens ?? 0),
-    output_tokens: total.output_tokens + (part.output_tokens ?? 0),
-    cache_creation_input_tokens:
-      total.cache_creation_input_tokens + (part.cache_creation_input_tokens ?? 0),
-    cache_read_input_tokens: total.cache_read_input_tokens + (part.cache_read_input_tokens ?? 0),
-  };
+/**
+ * Reasoning effort per role. gpt-oss spends hidden reasoning tokens from the same
+ * budget as the answer, and "high" can run to thousands of tokens on a long diff,
+ * so the lead stays at medium on Groq; Claude's adaptive thinking handles high.
+ */
+export function leadEffort(quick: boolean): "low" | "medium" | "high" {
+  if (quick) return "low";
+  return providerName() === "groq" ? "medium" : "high";
 }
 
-export function estimateCostUsd(model: string, usage: Usage): number {
-  const price = PRICES[model] ?? PRICES["claude-sonnet-5-5"];
-  return (
-    (usage.input_tokens * price.input +
-      usage.output_tokens * price.output +
-      usage.cache_creation_input_tokens * price.cacheWrite +
-      usage.cache_read_input_tokens * price.cacheRead) /
-    1_000_000
-  );
+export function agentMaxTokens(role: "specialist" | "lead"): number {
+  const groq = providerName() === "groq";
+  return role === "lead" ? (groq ? 12_000 : 8_000) : groq ? 8_000 : 4_000;
+}
+
+/**
+ * How much annotated diff one review may carry. Groq's free tier allows 8k
+ * tokens per minute per model, and every specialist re-sends the diff, so the
+ * default there is deliberately small; raise it on the Developer plan.
+ */
+export function reviewMaxDiffChars(): number {
+  const n = Number(process.env.REVIEW_MAX_DIFF_CHARS);
+  if (Number.isFinite(n) && n > 1000) return Math.floor(n);
+  return providerName() === "groq" ? 9_000 : 160_000;
 }

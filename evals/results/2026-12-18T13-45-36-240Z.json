@@ -1,0 +1,48 @@
+{
+  "ranAt": "2026-12-18T13:45:36.241Z",
+  "quick": false,
+  "rows": [
+    {
+      "id": "auth-session",
+      "council": {
+        "found": 1,
+        "planted": 4,
+        "unplanted": 0,
+        "missed": [
+          "non-constant-time token comparison",
+          "predictable session id (md5 of user id + timestamp)",
+          "open redirect from query parameter"
+        ],
+        "costUsd": 0.014411400000000001,
+        "durationMs": 184755
+      },
+      "solo": {
+        "found": 2,
+        "planted": 4,
+        "unplanted": 6,
+        "missed": [
+          "non-constant-time token comparison",
+          "open redirect from query parameter"
+        ],
+        "costUsd": 0.00451662,
+        "durationMs": 65855
+      }
+    }
+  ],
+  "totals": {
+    "council": {
+      "found": 1,
+      "planted": 4,
+      "unplanted": 0,
+      "cost": 0.014411400000000001,
+      "ms": 184755
+    },
+    "solo": {
+      "found": 2,
+      "planted": 4,
+      "unplanted": 6,
+      "cost": 0.00451662,
+      "ms": 65855
+    }
+  }
+}

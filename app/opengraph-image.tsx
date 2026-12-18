@@ -37,7 +37,7 @@ export default function Image() {
           <div style={{ fontSize: 56, fontWeight: 500, lineHeight: 1.15, maxWidth: 1000 }}>
             Five specialist reviewers read a pull request in parallel. A lead reviewer checks their work.
           </div>
-          <div style={{ fontSize: 26, color: "#5f6b7a" }}>Multi-agent code review · web app and MCP server · Claude API</div>
+          <div style={{ fontSize: 26, color: "#5f6b7a" }}>Multi-agent code review · web app and MCP server · Groq or Claude</div>
         </div>
       </div>
     ),

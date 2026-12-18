@@ -45,7 +45,7 @@ export function publicErrorMessage(err: unknown, context: string): string {
   return "The review hit an unexpected error. It has been logged.";
 }
 
-const SAFE_ERROR_NAMES = new Set(["GitHubError", "ConfigurationError", "ReviewInputError"]);
+const SAFE_ERROR_NAMES = new Set(["GitHubError", "ConfigurationError", "ReviewInputError", "InputTooLargeError", "RateLimitedError"]);
 
 export class ReviewInputError extends Error {
   constructor(message: string) {

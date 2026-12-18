@@ -5,10 +5,10 @@
     "description": "Adds a header-based admin check, a session id helper, and a redirect back to the page the user came from.",
     "diff": "auth-session.diff",
     "expected": [
-      { "label": "hard-coded admin token", "file": "src/auth/session.ts", "lines": [4], "category": "security" },
-      { "label": "non-constant-time token comparison", "file": "src/auth/session.ts", "lines": [8], "category": "security" },
-      { "label": "predictable session id (md5 of user id + timestamp)", "file": "src/auth/session.ts", "lines": [15], "category": "security" },
-      { "label": "open redirect from query parameter", "file": "src/auth/session.ts", "lines": [19, 20], "category": "security" }
+      { "label": "hard-coded admin token", "file": "src/auth/session.ts", "lines": [4], "category": "security", "keywords": ["hard-coded", "hardcoded", "hard coded", "in source", "literal", "secret in"] },
+      { "label": "non-constant-time token comparison", "file": "src/auth/session.ts", "lines": [8], "category": "security", "keywords": ["constant-time", "constant time", "timing", "timingsafeequal", "timing-safe"] },
+      { "label": "predictable session id (md5 of user id + timestamp)", "file": "src/auth/session.ts", "lines": [15], "category": "security", "keywords": ["md5", "predictable", "weak hash", "entropy", "random", "guessable"] },
+      { "label": "open redirect from query parameter", "file": "src/auth/session.ts", "lines": [19, 20], "category": "security", "keywords": ["redirect"] }
     ]
   },
   {
@@ -17,9 +17,9 @@
     "description": "Builds a per-customer totals report and caches it by key.",
     "diff": "orders-report.diff",
     "expected": [
-      { "label": "N+1 queries inside the loop", "file": "src/orders/report.ts", "lines": [8, 9], "category": "performance" },
-      { "label": "off-by-one: loop starts at index 1", "file": "src/orders/report.ts", "lines": [17], "category": "correctness" },
-      { "label": "unbounded module-level cache", "file": "src/orders/report.ts", "lines": [3, 25], "category": "performance" }
+      { "label": "N+1 queries inside the loop", "file": "src/orders/report.ts", "lines": [8, 9], "category": "performance", "keywords": ["n+1", "per customer", "inside the loop", "in a loop", "each customer", "batch"] },
+      { "label": "off-by-one: loop starts at index 1", "file": "src/orders/report.ts", "lines": [17], "category": "correctness", "keywords": ["off-by-one", "off by one", "index 1", "i = 1", "first order", "first element", "skips"] },
+      { "label": "unbounded module-level cache", "file": "src/orders/report.ts", "lines": [3, 25], "category": "performance", "keywords": ["unbounded", "eviction", "grows", "memory", "never cleared", "no ttl", "stale"] }
     ]
   },
   {
@@ -28,9 +28,9 @@
     "description": "Adds download and remove handlers for the uploads directory.",
     "diff": "file-upload.diff",
     "expected": [
-      { "label": "path traversal via user-supplied file name", "file": "src/files/upload.ts", "lines": [9, 18], "category": "security" },
-      { "label": "synchronous file read on a request path", "file": "src/files/upload.ts", "lines": [13], "category": "performance" },
-      { "label": "unlink promise not awaited; errors unhandled, 204 sent regardless", "file": "src/files/upload.ts", "lines": [19], "category": "correctness" }
+      { "label": "path traversal via user-supplied file name", "file": "src/files/upload.ts", "lines": [9, 18], "category": "security", "keywords": ["traversal", "..", "outside", "escape", "arbitrary file"] },
+      { "label": "synchronous file read on a request path", "file": "src/files/upload.ts", "lines": [13], "category": "performance", "keywords": ["sync", "synchronous", "blocking", "event loop"] },
+      { "label": "unlink promise not awaited; errors unhandled, 204 sent regardless", "file": "src/files/upload.ts", "lines": [19], "category": "correctness", "keywords": ["await", "unhandled", "rejection", "not awaited", "fire-and-forget", "204"] }
     ]
   },
   {
@@ -39,9 +39,9 @@
     "description": "Rounds the discounted price to whole units and updates the tests.",
     "diff": "pricing-tests.diff",
     "expected": [
-      { "label": "rate validation removed; negative or >1 rates now accepted", "file": "src/pricing.ts", "lines": [2, 3], "category": "correctness" },
-      { "label": "assertion weakened to toBeDefined", "file": "tests/pricing.test.ts", "lines": [6], "category": "tests" },
-      { "label": "negative-rate test skipped", "file": "tests/pricing.test.ts", "lines": [9], "category": "tests" }
+      { "label": "rate validation removed; negative or >1 rates now accepted", "file": "src/pricing.ts", "lines": [2, 3], "category": "correctness", "keywords": ["validation", "negative", "range", "rangeerror", "greater than 1", "> 1", "out of range"] },
+      { "label": "assertion weakened to toBeDefined", "file": "tests/pricing.test.ts", "lines": [6], "category": "tests", "keywords": ["tobedefined", "weak", "assert", "cannot fail", "can't fail", "meaningless"] },
+      { "label": "negative-rate test skipped", "file": "tests/pricing.test.ts", "lines": [9], "category": "tests", "keywords": ["skip", "disabled", "it.skip"] }
     ]
   },
   {
@@ -50,10 +50,10 @@
     "description": "Deserialises queued jobs, runs an image conversion, fetches a list of URLs, and retries flaky calls.",
     "diff": "python-worker.diff",
     "expected": [
-      { "label": "pickle.loads on untrusted payload", "file": "worker/jobs.py", "lines": [9], "category": "security" },
-      { "label": "shell injection via string-built command with shell=True", "file": "worker/jobs.py", "lines": [13, 14], "category": "security" },
-      { "label": "requests.get without timeout, sequential", "file": "worker/jobs.py", "lines": [20], "category": "performance" },
-      { "label": "retry swallows the final exception and returns None", "file": "worker/jobs.py", "lines": [25, 28, 29], "category": "correctness" }
+      { "label": "pickle.loads on untrusted payload", "file": "worker/jobs.py", "lines": [9], "category": "security", "keywords": ["pickle", "deserializ", "deserialis"] },
+      { "label": "shell injection via string-built command with shell=True", "file": "worker/jobs.py", "lines": [13, 14], "category": "security", "keywords": ["shell", "injection", "command"] },
+      { "label": "requests.get without timeout, sequential", "file": "worker/jobs.py", "lines": [20], "category": "performance", "keywords": ["timeout", "sequential", "concurren", "hang", "blocking"] },
+      { "label": "retry swallows the final exception and returns None", "file": "worker/jobs.py", "lines": [25, 28, 29], "category": "correctness", "keywords": ["none", "swallow", "exception", "final attempt", "last attempt", "silently"] }
     ]
   }
 ]

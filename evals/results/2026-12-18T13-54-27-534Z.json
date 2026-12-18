@@ -1,0 +1,35 @@
+{
+  "ranAt": "2026-12-18T13:54:27.536Z",
+  "quick": false,
+  "rows": [
+    {
+      "id": "auth-session",
+      "council": {
+        "found": 3,
+        "planted": 4,
+        "unplanted": 6,
+        "missed": [
+          "non-constant-time token comparison"
+        ],
+        "costUsd": 0.00670544,
+        "durationMs": 104969
+      }
+    }
+  ],
+  "totals": {
+    "council": {
+      "found": 3,
+      "planted": 4,
+      "unplanted": 6,
+      "cost": 0.00670544,
+      "ms": 104969
+    },
+    "solo": {
+      "found": 0,
+      "planted": 0,
+      "unplanted": 0,
+      "cost": 0,
+      "ms": 0
+    }
+  }
+}

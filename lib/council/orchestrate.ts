@@ -1,21 +1,14 @@
-import type Anthropic from "@anthropic-ai/sdk";
 import { GitHubClient, parsePullRequestRef, pullRequestUrl } from "@/lib/github";
 import { buildDiffBundle, parseUnifiedDiff, type DiffBundle } from "@/lib/diff";
-import { asConfigurationError, runStructuredAgent } from "./agents";
+import { maxConcurrency, providerName } from "@/lib/llm";
+import { publicErrorMessage, ReviewInputError } from "@/lib/security/request";
+import { asFatalError, runStructuredAgent } from "./agents";
 import type { CouncilEvent, CouncilSummary, SpecialistOutcome } from "./events";
 import { renderReviewMarkdown } from "./markdown";
-import { addUsage, emptyUsage, estimateCostUsd, LEAD_MODEL, SPECIALIST_MODEL, type Usage } from "./models";
-import {
-  buildLeadInstructions,
-  buildSharedContext,
-  buildSpecialistInstructions,
-  SPECIALISTS,
-  type ReviewTarget,
-  type SpecialistSpec,
-} from "./prompts";
+import { addUsage, agentMaxTokens, emptyUsage, estimateCostUsd, LEAD_MODEL, leadEffort, reviewMaxDiffChars, SPECIALIST_MODEL, type Usage } from "./models";
+import { buildLeadInstructions, buildSharedContext, buildSpecialistInstructions, SPECIALISTS, type ReviewTarget, type SpecialistSpec } from "./prompts";
 import { LeadReview, SEVERITY_ORDER, SpecialistReport, type Category, type Finding, type VerifiedFinding } from "./schemas";
 import { createRepoTools, type ToolActivity } from "./tools";
-import { publicErrorMessage, ReviewInputError } from "@/lib/security/request";
 
 export type CouncilInput =
   | { kind: "pr"; url: string }
@@ -30,10 +23,10 @@ export type CouncilOptions = {
   budgetMs?: number;
 };
 
-/** Head start for the first specialist; see the fan-out comment in runCouncil. */
+/** Head start for the first specialist: its request writes the prompt-cache entry for the shared prefix. */
 const CACHE_WARMUP_MS = 2500;
 const SPECIALIST_USER_PROMPT =
-  "Review the change described in your instructions. Work through every file in the diff, use the tools when a judgment depends on code outside the diff, then return the JSON report.";
+  "Review the change described in your instructions. Work through every file in the diff, use the tools when a judgment depends on code outside the diff, then respond with the JSON report only.";
 
 export async function runCouncil(input: CouncilInput, options: CouncilOptions = {}): Promise<CouncilSummary> {
   const started = Date.now();
@@ -62,13 +55,11 @@ export async function runCouncil(input: CouncilInput, options: CouncilOptions = 
     quick,
   });
 
-  const shared: Anthropic.Beta.BetaTextBlockParam = {
-    type: "text",
-    text: buildSharedContext(target, bundle),
-    cache_control: { type: "ephemeral" },
-  };
+  const shared = buildSharedContext(target, bundle);
 
-  // 2. Specialists in parallel, with a head start for the first one.
+  // 2. Specialists, through a small pool. The first starts alone for a moment so
+  //    its request writes the cache entry for the shared prefix (and surfaces a
+  //    configuration problem before the fan-out); the rest follow.
   const specialistBudget = Math.min(160_000, Math.floor(budgetMs * 0.55));
   const runSpecialist = async (spec: SpecialistSpec, index: number): Promise<SpecialistOutcome> => {
     const t0 = Date.now();
@@ -79,27 +70,22 @@ export async function runCouncil(input: CouncilInput, options: CouncilOptions = 
         label: spec.name,
         model: SPECIALIST_MODEL,
         effort: quick ? "low" : "medium",
-        system: [shared, { type: "text", text: buildSpecialistInstructions(spec, bundle, index) }],
+        system: { shared, role: buildSpecialistInstructions(spec, bundle, index) },
         user: SPECIALIST_USER_PROMPT,
         tools: makeTools((a) => emit({ type: "specialist_activity", id: spec.id, tool: a.tool, detail: a.detail, at: at() })),
         schema: SpecialistReport,
-        maxIterations: quick ? 3 : 6,
-        maxTokens: 16_000,
+        schemaName: "specialist_report",
+        maxTurns: quick ? 3 : 6,
+        maxTokens: agentMaxTokens("specialist"),
         signal: AbortSignal.any([signal, timeout]),
         onTurn: ({ turn, note }) => emit({ type: "specialist_turn", id: spec.id, turn, note, at: at() }),
       });
       const report = normaliseReport(result.output, spec.id);
-      const outcome: SpecialistOutcome = {
-        status: "done",
-        report,
-        usage: result.usage,
-        durationMs: Date.now() - t0,
-        repaired: result.repaired,
-      };
+      const outcome: SpecialistOutcome = { status: "done", report, usage: result.usage, durationMs: Date.now() - t0, repaired: result.repaired };
       emit({ type: "specialist_done", id: spec.id, report, usage: result.usage, durationMs: outcome.durationMs, repaired: result.repaired, at: at() });
       return outcome;
     } catch (err) {
-      const fatal = asConfigurationError(err);
+      const fatal = asFatalError(err);
       if (fatal) throw fatal;
       const error = describeError(err, timeout, specialistBudget);
       const outcome: SpecialistOutcome = { status: "failed", error, durationMs: Date.now() - t0 };
@@ -108,21 +94,17 @@ export async function runCouncil(input: CouncilInput, options: CouncilOptions = 
     }
   };
 
-  // The first specialist gets a short head start: enough for its request to write the
-  // prompt-cache entry for the shared prefix, and enough for a configuration failure
-  // (bad key, unknown model) to abort the run before four more requests go out.
   const first = runSpecialist(SPECIALISTS[0], 0);
   await Promise.race([first, sleep(CACHE_WARMUP_MS, signal)]);
-  const rest = SPECIALISTS.slice(1).map((spec, i) => runSpecialist(spec, i + 1));
-  const outcomesList = await Promise.all([first, ...rest]);
+  const rest = await runPool(
+    SPECIALISTS.slice(1).map((spec, i) => () => runSpecialist(spec, i + 1)),
+    Math.max(1, maxConcurrency() - 1),
+  );
+  const outcomesList = [await first, ...rest];
   const outcomes = Object.fromEntries(SPECIALISTS.map((s, i) => [s.id, outcomesList[i]])) as Record<Category, SpecialistOutcome>;
 
-  const specialistUsage = outcomesList.reduce(
-    (acc, o) => (o.status === "done" ? addUsage(acc, o.usage) : acc),
-    emptyUsage(),
-  );
-  const anyReport = outcomesList.some((o) => o.status === "done");
-  if (!anyReport) {
+  const specialistUsage = outcomesList.reduce((acc, o) => (o.status === "done" ? addUsage(acc, o.usage) : acc), emptyUsage());
+  if (!outcomesList.some((o) => o.status === "done")) {
     const firstFailure = outcomesList.find((o) => o.status === "failed");
     throw new ReviewInputError(`No specialist completed. First failure: ${firstFailure?.status === "failed" ? firstFailure.error : "unknown"}`);
   }
@@ -141,13 +123,14 @@ export async function runCouncil(input: CouncilInput, options: CouncilOptions = 
       const result = await runStructuredAgent({
         label: "Lead reviewer",
         model: LEAD_MODEL,
-        effort: quick ? "medium" : "high",
-        system: [shared, { type: "text", text: buildLeadInstructions() }],
+        effort: leadEffort(quick),
+        system: { shared, role: buildLeadInstructions() },
         user: buildLeadUserMessage(outcomes),
         tools: makeTools((a) => emit({ type: "lead_activity", tool: a.tool, detail: a.detail, at: at() })),
         schema: LeadReview,
-        maxIterations: quick ? 3 : 8,
-        maxTokens: 24_000,
+        schemaName: "lead_review",
+        maxTurns: quick ? 3 : 8,
+        maxTokens: agentMaxTokens("lead"),
         signal: AbortSignal.any([signal, timeout]),
         onTurn: ({ turn, note }) => emit({ type: "lead_turn", turn, note, at: at() }),
       });
@@ -155,8 +138,11 @@ export async function runCouncil(input: CouncilInput, options: CouncilOptions = 
       leadUsage = result.usage;
     } catch (err) {
       if (signal.aborted) throw err;
+      const fatal = asFatalError(err);
+      // A request the account cannot fit is not fatal here: the specialists' work still stands.
+      if (fatal && fatal.name !== "InputTooLargeError") throw fatal;
       degraded = true;
-      review = fallbackMerge(outcomes, describeError(err, timeout, remaining - 5_000));
+      review = fallbackMerge(outcomes, fatal ? fatal.message : describeError(err, timeout, remaining - 5_000));
     }
   } else {
     degraded = true;
@@ -191,22 +177,15 @@ type Loaded = {
 };
 
 async function loadTarget(input: CouncilInput, signal: AbortSignal): Promise<Loaded> {
+  const limits = { totalCharLimit: reviewMaxDiffChars() };
   if (input.kind === "pr") {
     const ref = parsePullRequestRef(input.url);
-    if (!ref) {
-      throw new ReviewInputError("That is not a GitHub pull request URL. Expected https://github.com/owner/repo/pull/123.");
-    }
+    if (!ref) throw new ReviewInputError("That is not a GitHub pull request URL. Expected https://github.com/owner/repo/pull/123.");
     const github = new GitHubClient();
     const pr = await github.getPullRequest(ref, signal);
     const bundle = buildDiffBundle(
-      pr.files.map((f) => ({
-        path: f.filename,
-        previousPath: f.previous_filename,
-        status: f.status,
-        additions: f.additions,
-        deletions: f.deletions,
-        patch: f.patch,
-      })),
+      pr.files.map((f) => ({ path: f.filename, previousPath: f.previous_filename, status: f.status, additions: f.additions, deletions: f.deletions, patch: f.patch })),
+      limits,
     );
     return {
       target: {
@@ -227,10 +206,8 @@ async function loadTarget(input: CouncilInput, signal: AbortSignal): Promise<Loa
   }
 
   const files = parseUnifiedDiff(input.diff);
-  if (files.length === 0) {
-    throw new ReviewInputError("No file changes found. Paste a unified diff (the output of `git diff`).");
-  }
-  const bundle = buildDiffBundle(files);
+  if (files.length === 0) throw new ReviewInputError("No file changes found. Paste a unified diff (the output of `git diff`).");
+  const bundle = buildDiffBundle(files, limits);
   return {
     target: {
       title: input.title?.trim() || "Pasted diff",
@@ -250,16 +227,35 @@ async function loadTarget(input: CouncilInput, signal: AbortSignal): Promise<Loa
   };
 }
 
+const LEAD_FINDINGS_PER_SPECIALIST = 10;
+
+/** Specialist reports in a compact form: the lead needs the substance, not the JSON. */
 function buildLeadUserMessage(outcomes: Record<Category, SpecialistOutcome>): string {
+  const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
   const sections = SPECIALISTS.map((spec) => {
     const o = outcomes[spec.id];
     if (o.status === "failed") {
       return `### ${spec.name} (${spec.id})\nDid not complete: ${o.error}. Treat this concern as unreviewed and say so in the summary if it matters for this change.`;
     }
-    const findings = o.report.findings.length > 0 ? JSON.stringify(o.report.findings, null, 1) : "(no findings)";
-    return `### ${spec.name} (${spec.id})\nSummary: ${o.report.summary}\nFiles read: ${o.report.files_read.join(", ") || "none"}\nFindings:\n${findings}`;
+    const shown = o.report.findings.slice(0, LEAD_FINDINGS_PER_SPECIALIST);
+    const findings = shown.length
+      ? shown
+          .map((f) => {
+            const where = `${f.file}${f.line_start ? `:${f.line_start}${f.line_end && f.line_end !== f.line_start ? `-${f.line_end}` : ""}` : ""}`;
+            return [
+              `- ${f.severity} · ${where} · confidence ${f.confidence.toFixed(2)}`,
+              `  ${clip(f.title, 120)}`,
+              `  evidence: ${clip(f.evidence.replace(/\s+/g, " "), 160)}`,
+              `  why: ${clip(f.explanation.replace(/\s+/g, " "), 280)}`,
+              `  fix: ${clip(f.suggestion.replace(/\s+/g, " "), 200)}`,
+            ].join("\n");
+          })
+          .join("\n")
+      : "(no findings)";
+    const more = o.report.findings.length > shown.length ? `\n(${o.report.findings.length - shown.length} lower-ranked findings omitted)` : "";
+    return `### ${spec.name} (${spec.id})\nSummary: ${clip(o.report.summary, 400)}\nFiles read: ${o.report.files_read.slice(0, 8).join(", ") || "none"}\nFindings:\n${findings}${more}`;
   });
-  return `Specialist reports follow. Verify, merge, and write the review.\n\n${sections.join("\n\n")}`;
+  return `Specialist reports follow. Verify, merge, and write the review. Respond with the JSON object only.\n\n${sections.join("\n\n")}`;
 }
 
 /** Keeps specialist findings inside their mandate and within sane bounds. */
@@ -300,21 +296,14 @@ function fallbackMerge(outcomes: Record<Category, SpecialistOutcome>, reason: st
         if (!existing.reported_by.includes(f.category)) existing.reported_by.push(f.category);
         continue;
       }
-      seen.set(key, {
-        ...f,
-        id: "",
-        status: "confirmed",
-        verification_note: `Not independently verified: ${reason}.`,
-        reported_by: [f.category],
-      });
+      seen.set(key, { ...f, id: "", status: "confirmed", verification_note: `Not independently verified: ${reason}.`, reported_by: [f.category] });
     }
   }
   const findings = [...seen.values()]
     .sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity) || b.confidence - a.confidence)
     .map((f, i) => ({ ...f, id: `F${i + 1}` }));
   const worst = findings[0]?.severity;
-  const verdict: LeadReview["verdict"] =
-    worst === "critical" || worst === "high" ? "request_changes" : worst === "medium" || worst === "low" ? "comment" : "approve";
+  const verdict: LeadReview["verdict"] = worst === "critical" || worst === "high" ? "request_changes" : worst === "medium" || worst === "low" ? "comment" : "approve";
   const failed = SPECIALISTS.filter((s) => outcomes[s.id].status === "failed").map((s) => s.name);
   return {
     verdict,
@@ -336,6 +325,19 @@ function clamp01(n: number): number {
   return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0.5;
 }
 
+async function runPool<T>(tasks: (() => Promise<T>)[], concurrency: number): Promise<T[]> {
+  const results = new Array<T>(tasks.length);
+  let next = 0;
+  const lanes = Array.from({ length: Math.min(concurrency, tasks.length) }, async () => {
+    while (next < tasks.length) {
+      const i = next++;
+      results[i] = await tasks[i]();
+    }
+  });
+  await Promise.all(lanes);
+  return results;
+}
+
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     const t = setTimeout(resolve, ms);
@@ -350,4 +352,5 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+export const activeProvider = providerName;
 export type { Finding };

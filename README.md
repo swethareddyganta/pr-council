@@ -1,6 +1,6 @@
 # PR Council
 
-Multi-agent code review. Five specialist reviewers read a pull request in parallel; a lead reviewer verifies their findings against the repository and writes the review. Available as a web app and as a remote [MCP](https://modelcontextprotocol.io) server, so a coding agent can ask for a review mid-task.
+Multi-agent code review. Five specialist reviewers read a pull request in parallel; a lead reviewer verifies their findings against the repository and writes the review. Available as a web app and as a remote [MCP](https://modelcontextprotocol.io) server, so a coding agent can ask for a review mid-task. Runs on open models via Groq or on Claude via the Anthropic API.
 
 [![CI](https://github.com/swethareddyganta/pr-council/actions/workflows/ci.yml/badge.svg)](https://github.com/swethareddyganta/pr-council/actions/workflows/ci.yml)
 
@@ -35,9 +35,11 @@ A single model reviewing a diff tends to produce a long, flat list where real de
                              (live board)        (copy into PR)
 ```
 
-**Agents.** Every agent is a `toolRunner` loop from the Anthropic TypeScript SDK with adaptive thinking and a structured-output schema ([`lib/council/schemas.ts`](lib/council/schemas.ts)). Specialists run on `claude-sonnet-5-5`, the lead on `claude-opus-5-5`; both are overridable. Refusal fallbacks are enabled server-side, so a safety decline re-runs on a fallback model inside the same call instead of ending the review.
+**Agents.** Every agent is a tool loop that ends in a structured report ([`lib/council/schemas.ts`](lib/council/schemas.ts)), built on a small provider layer ([`lib/llm`](lib/llm)) with two backends. **Groq** (the deployed default) runs `openai/gpt-oss-120b` with function calling and strict JSON-schema outputs; because Groq cannot combine tools and schema-constrained output in one request, the final JSON is parsed from the last turn and, if it does not fit, repaired by a second strict call that may not add content. **Anthropic** runs Claude (`claude-sonnet-5-5` specialists, `claude-opus-5-5` lead) with the SDK tool runner, structured outputs and server-side refusal fallbacks. Switching is one environment variable.
 
-**One prefix, cached once.** Everything identical for all six agents (PR metadata, the annotated diff, the trust-boundary instructions) is the first system block with a cache breakpoint. The first specialist starts 2.5 s ahead of the others so its request writes the cache entry; the other four and the lead read the diff from cache at a tenth of the price.
+**One prefix, cached once.** Everything identical for all six agents (PR metadata, the annotated diff, the trust-boundary instructions) comes first in the system prompt, byte-identical across agents, so prefix caching applies: automatically on Groq, through an explicit cache breakpoint on Anthropic. The first specialist starts 2.5 s ahead of the others so its request writes the cache entry.
+
+**Rate limits are a first-class concern.** Groq enforces per-model, per-minute token buckets. The provider layer reads the `x-ratelimit-*` headers after every response, paces the next request when the bucket is low, retries 429s with the server's `retry-after`, and fails fast with a plain explanation when a request can never fit the bucket. On the free tier (8k tokens/min, 100 requests/day per model) specialists run two at a time and the diff is capped at 9k characters; `LLM_MAX_CONCURRENCY` and `REVIEW_MAX_DIFF_CHARS` raise both on the Developer plan.
 
 **Line-accurate citations.** Raw patches only carry hunk headers, so every diff line is annotated with its number in the new file (deleted lines carry their old number). Findings cite those numbers, the lead can pass them straight to `read_file`, and the UI links each finding to the exact lines on GitHub at the head commit.
 
@@ -76,7 +78,7 @@ Then: *"Ask pr-council to review https://github.com/owner/repo/pull/123 and summ
 
 ## Evaluation
 
-`evals/` holds five diffs with 17 planted defects (hard-coded secrets, open redirect, path traversal, N+1 queries, off-by-one, weakened tests, `pickle.loads` on untrusted data, shell injection, and more) across TypeScript and Python. The harness runs the council and a single-agent baseline (one `claude-opus-5-5` pass with all five mandates) on each diff and scores them:
+`evals/` holds five diffs with 17 planted defects (hard-coded secrets, open redirect, path traversal, N+1 queries, off-by-one, weakened tests, `pickle.loads` on untrusted data, shell injection, and more) across TypeScript and Python. The harness runs the council and a single-agent baseline (one pass of the lead model with all five mandates) on each diff and scores them:
 
 - **Recall**: a planted defect counts as found when a reported finding names the same file and category within four lines.
 - **Unplanted**: findings that match no planted defect. Reported, not penalised, because the planted lists are not exhaustive.
@@ -94,7 +96,7 @@ Results are written to `evals/results/`; the most recent run is summarised in [`
 ```bash
 git clone https://github.com/swethareddyganta/pr-council && cd pr-council
 npm install
-cp .env.example .env.local        # add ANTHROPIC_API_KEY (and ideally GITHUB_TOKEN)
+cp .env.example .env.local        # add GROQ_API_KEY (or ANTHROPIC_API_KEY), and ideally GITHUB_TOKEN
 npm run dev                       # http://localhost:3000
 ```
 
@@ -107,15 +109,15 @@ npx @modelcontextprotocol/inspector@latest --cli http://localhost:3000/api/mcp \
 
 ## Deploy
 
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https://github.com/swethareddyganta/pr-council&env=ANTHROPIC_API_KEY,GITHUB_TOKEN)
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https://github.com/swethareddyganta/pr-council&env=GROQ_API_KEY,GITHUB_TOKEN)
 
-Set `ANTHROPIC_API_KEY` (required) and `GITHUB_TOKEN` (recommended: raises the GitHub limit from 60 to 5,000 requests per hour). Set `MCP_AUTH_TOKEN` if the MCP endpoint should not be public. Everything else has defaults; see [`.env.example`](.env.example).
+Set `GROQ_API_KEY` (or `ANTHROPIC_API_KEY` with `LLM_PROVIDER=anthropic`) and `GITHUB_TOKEN` (recommended: raises the GitHub limit from 60 to 5,000 requests per hour). Set `MCP_AUTH_TOKEN` if the MCP endpoint should not be public. Everything else has defaults; see [`.env.example`](.env.example).
 
 ## Cost and limits
 
-A typical review of a 300-line PR costs about $0.30–0.60 and takes 1–3 minutes (five Sonnet passes plus one Opus pass, with the diff served from cache). The UI shows tokens, cache hits, cost and duration for every run. Public endpoints are rate limited per client (4 runs per 10 minutes, 3 concurrent per instance by default) and nothing is stored: reviews live only in the response.
+On Groq a review costs about a cent (gpt-oss-120b is $0.33 / $0.71 per million tokens) and the model work takes well under a minute; on the free tier the per-minute token bucket adds waiting, so a review of a short diff takes two to three minutes. On Anthropic a 300-line PR costs roughly $0.30–0.60. The UI shows tokens, cache hits, cost and duration for every run. Public endpoints are rate limited per client (4 runs per 10 minutes, 3 concurrent per instance by default) and nothing is stored: reviews live only in the response.
 
-Hard limits: diffs over 160 KB are truncated with a note, files without a text patch (binary, generated, lockfiles) are listed as skipped, and `review_diff` cannot read files outside the diff.
+Hard limits: diffs beyond `REVIEW_MAX_DIFF_CHARS` (9k characters on Groq by default, 160k on Anthropic) are truncated with a note, files without a text patch (binary, generated, lockfiles) are listed as skipped, and `review_diff` cannot read files outside the diff.
 
 ## Security
 
@@ -138,6 +140,7 @@ lib/
     schemas.ts              zod schemas for findings and reviews
     markdown.ts             review → GitHub-flavored markdown
     solo.ts                 single-agent baseline for the eval harness
+  llm/                      provider layer: types, Groq backend (pacing, retries), Anthropic backend, pricing
   diff.ts                   patch parsing, line annotation, generated-file filtering
   github.ts                 minimal GitHub REST client
   security/                 rate limiting, client hashing, error sanitising
@@ -151,7 +154,8 @@ proxy.ts                    per-request CSP nonce
 - **Why not post comments to GitHub?** Posting requires a token with write access to someone else's repository and turns a demo into an action with side effects. The review is returned as markdown; pasting it is one step and keeps a human in the loop.
 - **Why in-memory rate limiting?** It is per instance on serverless, which bounds abuse but is not a billing guarantee. The honest answer for a public deployment is a WAF rule or the bearer token on the MCP route; both are documented.
 - **Why a formatter pass?** Structured outputs shape the final message, but a tool-using agent can occasionally end a turn with prose. Rather than fail, the agent's notes are re-formatted by a second, cheap call that is not allowed to add findings. The UI reports when this happened.
-- **Why Sonnet for specialists?** Narrow briefs are where a smaller model does well, and five of them run per review. The lead, which has to adjudicate, runs on Opus. Both are one environment variable away from change, and the eval harness exists to check the trade.
+- **Why two model backends?** The orchestration (briefs, fan-out, verification, budgets) is the product; the model is a dependency. Groq makes the public demo cheap enough to leave running; the Anthropic backend keeps the stronger-model path available with one variable. The eval harness is how the trade gets measured rather than argued.
+- **Why the same model for specialists and lead on Groq?** gpt-oss-120b is the strongest model on the account that supports function calling. On the free tier, pointing specialists at `openai/gpt-oss-20b` splits the work across two per-model token buckets and roughly doubles throughput, at some cost in depth.
 
 ## License
 

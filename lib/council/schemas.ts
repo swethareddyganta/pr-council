@@ -21,10 +21,42 @@ export const Category = z.enum([
 ]);
 export type Category = z.infer<typeof Category>;
 
+const CATEGORY_ALIASES: Record<string, Category> = {
+  security: "security",
+  sec: "security",
+  correctness: "correctness",
+  logic: "correctness",
+  bug: "correctness",
+  bugs: "correctness",
+  performance: "performance",
+  perf: "performance",
+  tests: "tests",
+  test: "tests",
+  testing: "tests",
+  "test coverage": "tests",
+  maintainability: "maintainability",
+  maintenance: "maintainability",
+  style: "maintainability",
+  quality: "maintainability",
+};
+
+export function normaliseCategory(value: unknown): Category | null {
+  if (typeof value !== "string") return null;
+  const key = value.trim().toLowerCase().replace(/[_-]+/g, " ").replace(/\s+reviewer$/, "");
+  return CATEGORY_ALIASES[key] ?? null;
+}
+
+/**
+ * Models name the specialists in slightly different ways ("test" for the test
+ * reviewer); a review should not fail validation over a plural. The JSON Schema
+ * sent to the model is still the exact enum; parsing is what becomes tolerant.
+ */
+const TolerantCategory = z.preprocess((v) => normaliseCategory(v) ?? v, Category);
+
 export const Finding = z.object({
   title: z.string().describe("One line, specific, names the problem (not the file)."),
   severity: Severity,
-  category: Category,
+  category: TolerantCategory,
   file: z.string().describe("Path exactly as shown in the diff headers."),
   line_start: z
     .number()
@@ -64,8 +96,8 @@ export const VerifiedFinding = Finding.extend({
     .string()
     .describe("What you did to verify it (e.g. read lines 40-80 of x.ts) and the outcome."),
   reported_by: z
-    .array(Category)
-    .describe("Which specialists raised this or an overlapping finding."),
+    .array(TolerantCategory)
+    .describe("Which specialists raised this or an overlapping finding: security, correctness, performance, tests, maintainability."),
 });
 export type VerifiedFinding = z.infer<typeof VerifiedFinding>;
 

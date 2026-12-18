@@ -1,7 +1,6 @@
-import type Anthropic from "@anthropic-ai/sdk";
 import { buildDiffBundle, parseUnifiedDiff } from "@/lib/diff";
 import { runStructuredAgent } from "./agents";
-import { estimateCostUsd, SOLO_MODEL, type Usage } from "./models";
+import { estimateCostUsd, reviewMaxDiffChars, SOLO_MODEL, type Usage } from "./models";
 import { buildSharedContext, buildSoloInstructions } from "./prompts";
 import { SoloReview } from "./schemas";
 
@@ -16,42 +15,35 @@ export async function runSolo(
 ): Promise<{ review: SoloReview; usage: Usage; costUsd: number; durationMs: number }> {
   const started = Date.now();
   const files = parseUnifiedDiff(input.diff);
-  const bundle = buildDiffBundle(files);
-  const shared: Anthropic.Beta.BetaTextBlockParam = {
-    type: "text",
-    text: buildSharedContext(
-      {
-        title: input.title ?? "Pasted diff",
-        description: input.description ?? "",
-        source: "pasted diff",
-        stats: {
-          additions: files.reduce((n, f) => n + f.additions, 0),
-          deletions: files.reduce((n, f) => n + f.deletions, 0),
-          files: files.length,
-        },
-        toolsAvailable: false,
+  const bundle = buildDiffBundle(files, { totalCharLimit: reviewMaxDiffChars() });
+  const shared = buildSharedContext(
+    {
+      title: input.title ?? "Pasted diff",
+      description: input.description ?? "",
+      source: "pasted diff",
+      stats: {
+        additions: files.reduce((n, f) => n + f.additions, 0),
+        deletions: files.reduce((n, f) => n + f.deletions, 0),
+        files: files.length,
       },
-      bundle,
-    ),
-  };
+      toolsAvailable: false,
+    },
+    bundle,
+  );
 
   const result = await runStructuredAgent({
     label: "Solo reviewer",
     model: SOLO_MODEL,
     effort: options.effort ?? "high",
-    system: [shared, { type: "text", text: buildSoloInstructions() }],
-    user: "Review the change and return the JSON report.",
+    system: { shared, role: buildSoloInstructions() },
+    user: "Review the change and respond with the JSON report only.",
     tools: [],
     schema: SoloReview,
-    maxIterations: 2,
-    maxTokens: 16_000,
+    schemaName: "solo_review",
+    maxTurns: 2,
+    maxTokens: 4_000,
     signal: options.signal ?? new AbortController().signal,
   });
 
-  return {
-    review: result.output,
-    usage: result.usage,
-    costUsd: estimateCostUsd(SOLO_MODEL, result.usage),
-    durationMs: Date.now() - started,
-  };
+  return { review: result.output, usage: result.usage, costUsd: estimateCostUsd(SOLO_MODEL, result.usage), durationMs: Date.now() - started };
 }

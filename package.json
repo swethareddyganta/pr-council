@@ -8,11 +8,13 @@
     "start": "next start",
     "lint": "eslint",
     "eval": "tsx evals/run.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "record": "tsx scripts/record-run.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.22.0",
     "@modelcontextprotocol/server": "^2.6.0",
+    "groq-sdk": "^1.6.0",
     "mcp-handler": "^2.6.0",
     "next": "16.5.3",
     "react": "19.3.1",

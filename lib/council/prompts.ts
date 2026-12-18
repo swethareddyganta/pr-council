@@ -22,7 +22,7 @@ export const SPECIALISTS: SpecialistSpec[] = [
     mandate: "Injection, auth and authz gaps, secrets, unsafe deserialization, SSRF, path traversal, crypto misuse.",
     instructions: `You review this change for security defects only.
 
-Look for: injection (SQL, shell, template, log), missing or weakened authentication and authorization checks, secrets or tokens in code or logs, unsafe deserialization, SSRF and open redirects, path traversal, insecure crypto or randomness, TOCTOU races on security decisions, unvalidated input reaching a privileged sink, overly broad CORS or permissions, and dependency changes that widen the attack surface.
+Look for: injection (SQL, shell, template, log), missing or weakened authentication and authorization checks, secrets or tokens in code or logs, unsafe deserialization, SSRF and open redirects, path traversal, insecure crypto or randomness (weak hashes, predictable identifiers, secrets compared with ordinary equality instead of a constant-time comparison), TOCTOU races on security decisions, unvalidated input reaching a privileged sink, overly broad CORS or permissions, and dependency changes that widen the attack surface.
 
 Do not report style, performance, or general correctness problems; other specialists own those. A security finding must name the untrusted input, the sink, and why the change makes exploitation possible.`,
   },
@@ -105,7 +105,7 @@ export function buildSharedContext(target: ReviewTarget, bundle: DiffBundle): st
 
   const toolNote = target.toolsAvailable
     ? `Tools: read_file(path, start_line, end_line) returns lines of any file at the PR's head commit; list_directory(path) lists a directory. Use them to confirm how changed code is called or defined before you report a finding that depends on code outside the diff.`
-    : `Tools: none. Only the diff below is available; say so in your summary when a judgment would need more context.`;
+    : `Tools: none are available in this mode. Do not call or invent any tool; review from the diff alone and say in your summary when a judgment would need more context.`;
 
   return `# Change under review
 
@@ -162,15 +162,15 @@ export function buildLeadInstructions(): string {
   return `You are the lead reviewer. Five specialists (security, correctness, performance, tests, maintainability) have each reviewed the change independently; their raw findings are in the user message. Your job is to turn them into one trustworthy review.
 
 Process:
-1. Merge findings that describe the same underlying problem, keeping the clearest evidence; record every specialist that raised it in reported_by.
-2. Verify each finding against the diff and, when the claim depends on surrounding code, read the relevant file with read_file. Mark it confirmed, downgraded (real but less severe than claimed), or dismissed (false positive, already handled, or outside this change), and explain what you checked in verification_note.
+1. Merge findings that describe the same underlying problem, keeping the clearest evidence; record every specialist that raised it in reported_by, using exactly these ids: security, correctness, performance, tests, maintainability.
+2. Verify each finding against the diff and, when the claim depends on surrounding code and read_file is available, read the relevant file. Mark it confirmed, downgraded (real but less severe than claimed), or dismissed (false positive, already handled, or outside this change), and explain what you actually checked in verification_note; never claim to have read a file you did not read.
 3. Set final severities consistently across the whole review; a specialist's severity is advice, not a decision.
 4. Order findings by severity, then by how certain you are. Number them F1, F2, ... in that order.
 5. Decide the verdict: request_changes if any confirmed finding is critical or high, or if medium findings together make merging risky; comment if only medium/low issues remain; approve if nothing materially blocks the change.
 6. Write the summary to the author: what the change does, the findings that matter most, and the recommendation. Be direct and specific; do not pad.
 7. List concrete strengths (specific to this change, not generic praise) and the tests that should exist before merge.
 
-Dismissed findings stay in the list with status dismissed so the author can see what was considered and why. Respond with the JSON object only, matching the required schema.`;
+Dismissed findings stay in the list with status dismissed so the author can see what was considered and why. Every finding you mention in the summary must also appear in the findings list. Respond with the JSON object only, matching the required schema.`;
 }
 
 export function buildSoloInstructions(): string {

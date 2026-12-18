@@ -21,7 +21,7 @@ import type { Finding } from "../lib/council/schemas";
 const here = path.dirname(fileURLToPath(import.meta.url));
 loadDotEnv(path.join(here, "..", ".env.local"));
 
-type Expected = { label: string; file: string; lines: number[]; category: Finding["category"] };
+type Expected = { label: string; file: string; lines: number[]; category: Finding["category"]; keywords?: string[] };
 type Case = { id: string; title: string; description: string; diff: string; expected: Expected[] };
 
 const args = process.argv.slice(2);
@@ -40,23 +40,29 @@ if (selected.length === 0) {
 
 type Score = { found: number; planted: number; unplanted: number; missed: string[]; costUsd: number; durationMs: number };
 
+const LINE_WINDOW = 3;
+
+/**
+ * Each planted defect can be claimed once, by the nearest reported finding of the
+ * same file and category whose title or explanation mentions one of the defect's
+ * keywords (when keywords are given). Adjacent-line coincidences do not count.
+ */
 function score(findings: Finding[], expected: Expected[]): Omit<Score, "costUsd" | "durationMs"> {
   const matched = new Set<number>();
   let unplanted = 0;
   for (const f of findings) {
-    let hit = false;
+    const start = f.line_start ?? -1;
+    const end = f.line_end ?? start;
+    const text = `${f.title} ${f.explanation} ${f.evidence}`.toLowerCase();
+    let best: { index: number; distance: number } | null = null;
     expected.forEach((e, i) => {
-      if (hit) return;
-      if (e.file !== f.file || e.category !== f.category) return;
-      const start = f.line_start ?? -1;
-      const end = f.line_end ?? start;
-      const near = e.lines.some((l) => (start - 4 <= l && l <= end + 4));
-      if (near) {
-        matched.add(i);
-        hit = true;
-      }
+      if (matched.has(i) || e.file !== f.file || e.category !== f.category) return;
+      if (e.keywords && !e.keywords.some((k) => text.includes(k.toLowerCase()))) return;
+      const distance = Math.min(...e.lines.map((l) => (l < start ? start - l : l > end ? l - end : 0)));
+      if (distance <= LINE_WINDOW && (!best || distance < best.distance)) best = { index: i, distance };
     });
-    if (!hit) unplanted++;
+    if (best) matched.add((best as { index: number }).index);
+    else unplanted++;
   }
   return {
     found: matched.size,
@@ -92,6 +98,13 @@ async function main() {
       const kept = result.review.findings.filter((f) => f.status !== "dismissed");
       row.council = { ...score(kept, c.expected), costUsd: result.costUsd, durationMs: Date.now() - t0 };
       report("council", row.council);
+      saveDetail(c.id, "council", {
+        verdict: result.review.verdict,
+        summary: result.review.summary,
+        findings: result.review.findings.map((f) => ({ id: f.id, status: f.status, severity: f.severity, category: f.category, file: f.file, line_start: f.line_start, line_end: f.line_end, title: f.title, note: f.verification_note })),
+        specialists: Object.fromEntries(Object.entries(result.specialists).map(([k, v]) => [k, v.status === "done" ? v.report.findings.map((f) => `${f.severity} ${f.file}:${f.line_start ?? "?"} ${f.title}`) : `failed: ${v.error}`])),
+        markdown: result.markdown,
+      });
     }
 
     if (runSoloFlag) {
@@ -99,6 +112,7 @@ async function main() {
       const result = await runSolo({ diff, title: c.title, description: c.description });
       row.solo = { ...score(result.review.findings, c.expected), costUsd: result.costUsd, durationMs: Date.now() - t0 };
       report("solo   ", row.solo);
+      saveDetail(c.id, "solo", { findings: result.review.findings.map((f) => `${f.severity} ${f.category} ${f.file}:${f.line_start ?? "?"} ${f.title}`), summary: result.review.summary });
     }
     rows.push(row);
   }
@@ -155,6 +169,12 @@ async function main() {
   fs.writeFileSync(path.join(outDir, `${stamp}.json`), JSON.stringify(payload, null, 2));
   fs.writeFileSync(path.join(outDir, "latest.json"), JSON.stringify(payload, null, 2));
   console.log(`\nSaved evals/results/${stamp}.json`);
+}
+
+function saveDetail(caseId: string, kind: "council" | "solo", detail: unknown) {
+  const dir = path.join(here, "results", "details");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${caseId}.${kind}.json`), JSON.stringify(detail, null, 2));
 }
 
 function report(label: string, s: Score) {
