@@ -1,0 +1,59 @@
+[
+  {
+    "id": "auth-session",
+    "title": "Add admin middleware and post-login redirect",
+    "description": "Adds a header-based admin check, a session id helper, and a redirect back to the page the user came from.",
+    "diff": "auth-session.diff",
+    "expected": [
+      { "label": "hard-coded admin token", "file": "src/auth/session.ts", "lines": [4], "category": "security" },
+      { "label": "non-constant-time token comparison", "file": "src/auth/session.ts", "lines": [8], "category": "security" },
+      { "label": "predictable session id (md5 of user id + timestamp)", "file": "src/auth/session.ts", "lines": [15], "category": "security" },
+      { "label": "open redirect from query parameter", "file": "src/auth/session.ts", "lines": [19, 20], "category": "security" }
+    ]
+  },
+  {
+    "id": "orders-report",
+    "title": "Customer order report with caching",
+    "description": "Builds a per-customer totals report and caches it by key.",
+    "diff": "orders-report.diff",
+    "expected": [
+      { "label": "N+1 queries inside the loop", "file": "src/orders/report.ts", "lines": [8, 9], "category": "performance" },
+      { "label": "off-by-one: loop starts at index 1", "file": "src/orders/report.ts", "lines": [17], "category": "correctness" },
+      { "label": "unbounded module-level cache", "file": "src/orders/report.ts", "lines": [3, 25], "category": "performance" }
+    ]
+  },
+  {
+    "id": "file-upload",
+    "title": "Serve and delete uploaded files",
+    "description": "Adds download and remove handlers for the uploads directory.",
+    "diff": "file-upload.diff",
+    "expected": [
+      { "label": "path traversal via user-supplied file name", "file": "src/files/upload.ts", "lines": [9, 18], "category": "security" },
+      { "label": "synchronous file read on a request path", "file": "src/files/upload.ts", "lines": [13], "category": "performance" },
+      { "label": "unlink promise not awaited; errors unhandled, 204 sent regardless", "file": "src/files/upload.ts", "lines": [19], "category": "correctness" }
+    ]
+  },
+  {
+    "id": "pricing-tests",
+    "title": "Round discounted prices",
+    "description": "Rounds the discounted price to whole units and updates the tests.",
+    "diff": "pricing-tests.diff",
+    "expected": [
+      { "label": "rate validation removed; negative or >1 rates now accepted", "file": "src/pricing.ts", "lines": [2, 3], "category": "correctness" },
+      { "label": "assertion weakened to toBeDefined", "file": "tests/pricing.test.ts", "lines": [6], "category": "tests" },
+      { "label": "negative-rate test skipped", "file": "tests/pricing.test.ts", "lines": [9], "category": "tests" }
+    ]
+  },
+  {
+    "id": "python-worker",
+    "title": "Background job worker",
+    "description": "Deserialises queued jobs, runs an image conversion, fetches a list of URLs, and retries flaky calls.",
+    "diff": "python-worker.diff",
+    "expected": [
+      { "label": "pickle.loads on untrusted payload", "file": "worker/jobs.py", "lines": [9], "category": "security" },
+      { "label": "shell injection via string-built command with shell=True", "file": "worker/jobs.py", "lines": [13, 14], "category": "security" },
+      { "label": "requests.get without timeout, sequential", "file": "worker/jobs.py", "lines": [20], "category": "performance" },
+      { "label": "retry swallows the final exception and returns None", "file": "worker/jobs.py", "lines": [25, 28, 29], "category": "correctness" }
+    ]
+  }
+]

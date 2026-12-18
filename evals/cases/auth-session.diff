@@ -1,0 +1,26 @@
+diff --git a/src/auth/session.ts b/src/auth/session.ts
+new file mode 100644
+--- /dev/null
++++ b/src/auth/session.ts
+@@ -0,0 +1,21 @@
++import crypto from "node:crypto";
++import type { NextFunction, Request, Response } from "express";
++
++const ADMIN_TOKEN = "sk-admin-9f8e7d6c5b4a";
++
++export function requireAdmin(req: Request, res: Response, next: NextFunction) {
++  const token = req.header("x-admin-token") ?? "";
++  if (token === ADMIN_TOKEN) {
++    return next();
++  }
++  res.status(403).json({ error: "forbidden" });
++}
++
++export function sessionId(userId: string): string {
++  return crypto.createHash("md5").update(userId + Date.now()).digest("hex");
++}
++
++export function redirectAfterLogin(req: Request, res: Response) {
++  const target = String(req.query.next ?? "/");
++  res.redirect(target);
++}

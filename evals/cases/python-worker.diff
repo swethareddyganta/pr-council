@@ -1,0 +1,34 @@
+diff --git a/worker/jobs.py b/worker/jobs.py
+new file mode 100644
+--- /dev/null
++++ b/worker/jobs.py
+@@ -0,0 +1,29 @@
++import pickle
++import subprocess
++import time
++
++import requests
++
++
++def load_job(payload: bytes):
++    return pickle.loads(payload)
++
++
++def run_convert(job):
++    cmd = "convert " + job["input_path"] + " " + job["output_path"]
++    return subprocess.run(cmd, shell=True, check=True)
++
++
++def fetch_all(urls):
++    results = []
++    for url in urls:
++        results.append(requests.get(url).json())
++    return results
++
++
++def retry(fn, attempts=3):
++    for i in range(attempts):
++        try:
++            return fn()
++        except Exception:
++            time.sleep(2 ** i)
